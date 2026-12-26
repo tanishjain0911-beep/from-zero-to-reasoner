@@ -35,19 +35,35 @@ class Policy(nn.Module):
         return torch.distributions.Categorical(logits=self.net(obs))
 
 
+class Value(nn.Module):
+    """Maps a 4-d CartPole state to one number: V(s), the expected return from s."""
+
+    def __init__(self, obs_dim=4, hidden=64):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(obs_dim, hidden), nn.Tanh(),
+            nn.Linear(hidden, 1),
+        )
+
+    def forward(self, obs):
+        return self.net(obs).squeeze(-1)  # [T, 1] -> [T], same shape as returns
+
+
 def run_episode(env, policy):
-    """Plays one episode; returns per-step log-probs and rewards."""
+    """Plays one episode; returns per-step log-probs, rewards and visited states."""
     obs, _ = env.reset()
-    log_probs, rewards = [], []
+    log_probs, rewards, states = [], [], []
     done = False
     while not done:
-        dist = policy(torch.as_tensor(obs, dtype=torch.float32))
+        state = torch.as_tensor(obs, dtype=torch.float32)
+        states.append(state)  # save s_t before env.step overwrites obs
+        dist = policy(state)
         action = dist.sample()
         log_probs.append(dist.log_prob(action))
         obs, reward, terminated, truncated, _ = env.step(action.item())
         rewards.append(reward)
         done = terminated or truncated
-    return torch.stack(log_probs), rewards
+    return torch.stack(log_probs), rewards, torch.stack(states)
 
 
 def discounted_returns(rewards, gamma):
@@ -75,18 +91,26 @@ def main():
     policy = Policy()
     opt = torch.optim.Adam(policy.parameters(), lr=args.lr)
 
-    # TODO 2 (baseline): create a value network V(s) and its own optimiser here.
+    # Baseline: a value network V(s) with its own optimiser.
+    if args.baseline:
+        value = Value()
+        value_opt = torch.optim.Adam(value.parameters(), lr=args.lr)
 
     lengths = []
     for ep in range(args.episodes):
-        log_probs, rewards = run_episode(env, policy)
+        log_probs, rewards, states = run_episode(env, policy)
         returns = discounted_returns(rewards, args.gamma)
 
         if args.baseline:
-            # TODO 1: replace this line with advantages = returns - V(s_t).
-            #         You will need run_episode to also return the visited states.
-            # TODO 3: fit V(s) to the returns with an MSE loss each episode.
-            raise NotImplementedError("Finish TODOs 1-3 to enable --baseline")
+            # Advantage: was the return better or worse than V expected?
+            values = value(states)
+            advantages = returns - values.detach()
+
+            # Train V to predict the returns better
+            value_loss = ((values - returns) ** 2).mean()
+            value_opt.zero_grad()
+            value_loss.backward()
+            value_opt.step()
         else:
             # Normalising returns is a crude baseline; try removing it and compare.
             advantages = (returns - returns.mean()) / (returns.std() + 1e-8)
@@ -100,6 +124,9 @@ def main():
         lengths.append(len(rewards))
         if (ep + 1) % 50 == 0:
             print(f"episode {ep + 1:4d}  mean length (last 50): {np.mean(lengths[-50:]):6.1f}")
+
+    # Save the raw episode lengths so all runs can go on one plot later.
+    np.save(f"{'baseline' if args.baseline else 'vanilla'}_seed{args.seed}.npy", lengths)
 
     if plt is not None:
         plt.plot(lengths, alpha=0.4, label="episode length")
