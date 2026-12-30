@@ -63,7 +63,7 @@ def completion_logprobs(model, prompt_ids, completion_ids):
     prompt_ids, completion_ids: 1-D LongTensors on the model's device.
     Returns a 1-D float tensor with len(completion_ids) entries.
 
-    TODO, in three steps:
+    In three steps:
       1. Join prompt and completion into one sequence and run the model ONCE (no loop over
          tokens). Add a batch dimension: input_ids of shape (1, T).
       2. The logits at position i predict token i+1. So the completion's tokens are predicted
@@ -74,7 +74,11 @@ def completion_logprobs(model, prompt_ids, completion_ids):
     Don't wrap this in torch.no_grad(). In week 3 you backpropagate through it. The caller
     here does that when it only wants numbers.
     """
-    raise NotImplementedError("Finish the TODO in completion_logprobs")
+    ids = torch.cat([prompt_ids, completion_ids])  # one sequence of T tokens
+    logits = model(ids.unsqueeze(0)).logits[0]  # one pass: a row of scores per position, (T, vocab)
+    rows = logits[len(prompt_ids) - 1 : len(ids) - 1]  # row i predicts token i+1
+    logp = F.log_softmax(rows.float(), dim=-1)  # scores -> log-probabilities, in float32
+    return logp.gather(1, completion_ids.unsqueeze(1)).squeeze(1)  # the token actually chosen
 
 
 def main():
